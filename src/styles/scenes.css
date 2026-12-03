@@ -1,0 +1,218 @@
+*,
+*::before,
+*::after {
+  cursor: none !important;
+}
+
+.yes-cmd-btn {
+  font-family: 'Doto', sans-serif;
+  font-weight: 700;
+  font-size: clamp(1.7rem, 4.2vw, 3.8rem);
+  line-height: 1;
+  color: #000000;
+  background-color: #FFFFFF;
+  border: none;
+  border-radius: 0;
+  padding: 0.12em 0.3em;
+  margin: 0;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 160ms ease;
+}
+
+.yes-cmd-btn:hover,
+.yes-cmd-btn:focus-visible {
+  color: #B026FF;
+  outline: none;
+}
+
+.menu-link {
+  font-family: 'Doto', sans-serif;
+  font-weight: 700;
+  font-size: clamp(2rem, 4.5vw, 4rem);
+  line-height: 1.08;
+  color: #FFFFFF;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 180ms ease;
+}
+
+.menu-link:hover,
+.menu-link:focus-visible {
+  color: #B026FF;
+  outline: none;
+}
+
+.projects-hover-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.projects-submenu {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 280ms ease-out,
+    opacity 240ms ease-out;
+}
+
+.projects-hover-group:hover .projects-submenu,
+.projects-hover-group:focus-within .projects-submenu {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.projects-submenu-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.projects-submenu-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding-top: 0.55rem;
+  padding-bottom: 0.65rem;
+  padding-left: 1.8rem;
+  gap: 0.45rem;
+}
+
+.project-sublink {
+  font-family: 'Doto', sans-serif;
+  font-weight: 700;
+  font-size: clamp(1.1rem, 2.2vw, 1.8rem);
+  line-height: 1.15;
+  color: #FFFFFF;
+  background: transparent;
+  border: none;
+  padding: 0.1rem 0;
+  margin: 0;
+  text-align: left;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 180ms ease;
+}
+
+.project-sublink:hover,
+.project-sublink:focus-visible {
+  color: #B026FF;
+  outline: none;
+}
+
+.back-link {
+  font-family: 'Doto', sans-serif;
+  font-weight: 700;
+  font-size: 14px;
+  color: #FFFFFF;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 180ms ease;
+}
+
+.back-link:hover,
+.back-link:focus-visible {
+  color: #B026FF;
+  outline: none;
+}
+
+.cmd-path-link {
+  font-family: 'Doto', sans-serif;
+  font-weight: 700;
+  font-size: clamp(1rem, 1.8vw, 1.45rem);
+  line-height: 1.2;
+  color: #FFFFFF;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: color 180ms ease;
+}
+
+.cmd-path-link:hover,
+.cmd-path-link:focus-visible {
+  color: #B026FF;
+  outline: none;
+}
+
+.cmd-path-current {
+  font-family: 'Doto', sans-serif;
+  font-weight: 700;
+  font-size: clamp(1rem, 1.8vw, 1.45rem);
+  line-height: 1.2;
+  color: #FFFFFF;
+  margin: 0;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+@keyframes no-peek-tilt-right {
+  0% {
+    transform: rotate(0deg);
+  }
+  18% {
+    transform: rotate(-7deg);
+  }
+  40% {
+    transform: rotate(6deg);
+  }
+  62% {
+    transform: rotate(-6deg);
+  }
+  82% {
+    transform: rotate(4deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes no-peek-tilt-left {
+  0% {
+    transform: rotate(0deg);
+  }
+  18% {
+    transform: rotate(7deg);
+  }
+  40% {
+    transform: rotate(-6deg);
+  }
+  62% {
+    transform: rotate(6deg);
+  }
+  82% {
+    transform: rotate(-4deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+.no-peek-wiggle-right {
+  transform-origin: right center;
+  animation: no-peek-tilt-right 1100ms ease-in-out both;
+}
+
+.no-peek-wiggle-left {
+  transform-origin: left center;
+  animation: no-peek-tilt-left 1100ms ease-in-out both;
+}
