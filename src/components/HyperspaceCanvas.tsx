@@ -15,6 +15,8 @@ interface Star3D {
   speedMult: number
   sizeBias: number
   brightness: number
+  polarity: 1 | -1
+  farColor: string
   startColor: string
   endColor: string
   isGradient: boolean
@@ -33,24 +35,23 @@ const SCANLINE_END_MS = 780
 const VACUUM_START_MS = 950
 const TOTAL_DURATION_MS = 1150
 
-const NEON_PALETTE: ReadonlyArray<{
+// Background / distant depth palette: deep plum & dark petrol teal
+const FAR_PALETTE: ReadonlyArray<string> = ['#3A0634', '#0B3B3C']
+
+// Mid / main holographic chromatic palette: electric purple, neon magenta, mint-cyan, ice-blue cyan
+const HOLO_MID_PALETTE: ReadonlyArray<{
   start: string
   end: string
   isGradient: boolean
 }> = [
-  // Pure solid neon streaks
-  { start: '#00F5FF', end: '#00F5FF', isGradient: false },
-  { start: '#FF007A', end: '#FF007A', isGradient: false },
-  { start: '#D8FF00', end: '#D8FF00', isGradient: false },
-  { start: '#FF3300', end: '#FF3300', isGradient: false },
-  { start: '#2952FF', end: '#2952FF', isGradient: false },
-  // High-contrast two-color chromatic gradient strips
-  { start: '#2952FF', end: '#00F5FF', isGradient: true },
-  { start: '#FF007A', end: '#FF3300', isGradient: true },
-  { start: '#00F5FF', end: '#D8FF00', isGradient: true },
-  { start: '#FF3300', end: '#D8FF00', isGradient: true },
-  { start: '#FF007A', end: '#00F5FF', isGradient: true },
-  { start: '#2952FF', end: '#FF007A', isGradient: true },
+  { start: '#B026FF', end: '#B026FF', isGradient: false },
+  { start: '#F000FF', end: '#F000FF', isGradient: false },
+  { start: '#00FFD5', end: '#00FFD5', isGradient: false },
+  { start: '#38F2FF', end: '#38F2FF', isGradient: false },
+  { start: '#B026FF', end: '#F000FF', isGradient: true },
+  { start: '#00FFD5', end: '#38F2FF', isGradient: true },
+  { start: '#B026FF', end: '#00FFD5', isGradient: true },
+  { start: '#F000FF', end: '#38F2FF', isGradient: true },
 ]
 
 function spawnStar(z: number): Star3D {
@@ -59,7 +60,8 @@ function spawnStar(z: number): Star3D {
   const spawnScreenRadius =
     CORE_MIN_RADIUS_PX + Math.random() * (CORE_MAX_RADIUS_PX - CORE_MIN_RADIUS_PX)
   const r3d = spawnScreenRadius * Z_MAX
-  const swatch = NEON_PALETTE[Math.floor(Math.random() * NEON_PALETTE.length)]
+  const swatch = HOLO_MID_PALETTE[Math.floor(Math.random() * HOLO_MID_PALETTE.length)]
+  const farColor = FAR_PALETTE[Math.floor(Math.random() * FAR_PALETTE.length)]
 
   return {
     x: Math.cos(angle) * r3d,
@@ -68,6 +70,8 @@ function spawnStar(z: number): Star3D {
     speedMult: 0.85 + Math.random() * 0.55,
     sizeBias: Math.random(),
     brightness: 0.78 + Math.random() * 0.22,
+    polarity: Math.random() > 0.5 ? 1 : -1,
+    farColor,
     startColor: swatch.start,
     endColor: swatch.end,
     isGradient: swatch.isGradient,
@@ -161,17 +165,95 @@ export function HyperspaceCanvas({
     let rafId = 0
     let lastTime = performance.now()
 
-    const drawNeonStreak = (
+    const drawHolographicStreak = (
       x1: number,
       y1: number,
       x2: number,
       y2: number,
       star: Star3D,
       beamWidth: number,
-      alpha: number
+      alpha: number,
+      depthNorm: number,
+      allowPeakSplit: boolean
     ) => {
       if (alpha <= 0.005) return
 
+      // Tier 1: Distant / background depth layer (#3A0634 deep plum & #0B3B3C dark petrol teal)
+      if (depthNorm < 0.34) {
+        ctx.strokeStyle = star.farColor
+        ctx.lineWidth = beamWidth * 2.4
+        ctx.globalAlpha = Math.min(0.3, alpha * 0.3)
+        ctx.beginPath()
+        ctx.moveTo(x1, y1)
+        ctx.lineTo(x2, y2)
+        ctx.stroke()
+
+        ctx.lineWidth = beamWidth
+        ctx.globalAlpha = Math.min(0.88, alpha * 0.85)
+        ctx.beginPath()
+        ctx.moveTo(x1, y1)
+        ctx.lineTo(x2, y2)
+        ctx.stroke()
+        return
+      }
+
+      // Tier 3: Closest / peak particles — triple-layer optical chromatic aberration split
+      // Flank 1: #D900FF (electric purple/magenta) | Flank 2: #00FFD5 (mint-cyan) | Center: thin #F5FAFF cold white core
+      if (allowPeakSplit && depthNorm >= 0.72) {
+        const dx = x2 - x1
+        const dy = y2 - y1
+        const len = Math.hypot(dx, dy) || 1
+        const px = (-dy / len) * star.polarity
+        const py = (dx / len) * star.polarity
+        const offset = Math.max(1.25, beamWidth * 0.72)
+
+        const ox = px * offset
+        const oy = py * offset
+
+        // Flank 1: Electric purple / magenta (#D900FF) wide glow + crisp split stroke
+        ctx.strokeStyle = '#D900FF'
+        ctx.lineWidth = beamWidth * 2.3
+        ctx.globalAlpha = Math.min(0.34, alpha * 0.34)
+        ctx.beginPath()
+        ctx.moveTo(x1 + ox, y1 + oy)
+        ctx.lineTo(x2 + ox, y2 + oy)
+        ctx.stroke()
+
+        ctx.lineWidth = beamWidth * 0.92
+        ctx.globalAlpha = Math.min(0.94, alpha * 0.92)
+        ctx.beginPath()
+        ctx.moveTo(x1 + ox, y1 + oy)
+        ctx.lineTo(x2 + ox, y2 + oy)
+        ctx.stroke()
+
+        // Flank 2: Mint-cyan (#00FFD5) wide glow + crisp split stroke
+        ctx.strokeStyle = '#00FFD5'
+        ctx.lineWidth = beamWidth * 2.3
+        ctx.globalAlpha = Math.min(0.34, alpha * 0.34)
+        ctx.beginPath()
+        ctx.moveTo(x1 - ox, y1 - oy)
+        ctx.lineTo(x2 - ox, y2 - oy)
+        ctx.stroke()
+
+        ctx.lineWidth = beamWidth * 0.92
+        ctx.globalAlpha = Math.min(0.94, alpha * 0.92)
+        ctx.beginPath()
+        ctx.moveTo(x1 - ox, y1 - oy)
+        ctx.lineTo(x2 - ox, y2 - oy)
+        ctx.stroke()
+
+        // Center spine: razor-thin crisp cold white (#F5FAFF) core
+        ctx.strokeStyle = '#F5FAFF'
+        ctx.lineWidth = Math.max(0.75, beamWidth * 0.34)
+        ctx.globalAlpha = Math.min(0.96, alpha)
+        ctx.beginPath()
+        ctx.moveTo(x1, y1)
+        ctx.lineTo(x2, y2)
+        ctx.stroke()
+        return
+      }
+
+      // Tier 2: Mid / main holographic chromatic particles (#B026FF, #F000FF, #00FFD5, #38F2FF)
       let strokeStyle: string | CanvasGradient = star.startColor
       if (star.isGradient) {
         const grad = ctx.createLinearGradient(x1, y1, x2, y2)
@@ -180,16 +262,14 @@ export function HyperspaceCanvas({
         strokeStyle = grad
       }
 
-      // 1. Self-colored neon glow under-pass at 35% opacity (no whiteout)
       ctx.strokeStyle = strokeStyle
-      ctx.lineWidth = beamWidth * 2.7
-      ctx.globalAlpha = Math.min(0.35, alpha * 0.35)
+      ctx.lineWidth = beamWidth * 2.6
+      ctx.globalAlpha = Math.min(0.34, alpha * 0.34)
       ctx.beginPath()
       ctx.moveTo(x1, y1)
       ctx.lineTo(x2, y2)
       ctx.stroke()
 
-      // 2. Pure saturated neon core stroke (zero white)
       ctx.lineWidth = beamWidth
       ctx.globalAlpha = Math.min(1, alpha)
       ctx.beginPath()
@@ -251,6 +331,8 @@ export function HyperspaceCanvas({
             s.startColor = fresh.startColor
             s.endColor = fresh.endColor
             s.isGradient = fresh.isGradient
+            s.farColor = fresh.farColor
+            s.polarity = fresh.polarity
             continue
           }
 
@@ -271,6 +353,8 @@ export function HyperspaceCanvas({
             s.startColor = fresh.startColor
             s.endColor = fresh.endColor
             s.isGradient = fresh.isGradient
+            s.farColor = fresh.farColor
+            s.polarity = fresh.polarity
             continue
           }
 
@@ -282,7 +366,7 @@ export function HyperspaceCanvas({
           const alpha = masterAlpha * birthFade * (0.45 + depthNorm * 0.55) * s.brightness
           const w = 0.8 + Math.pow(depthNorm, 1.6) * 1.6
 
-          drawNeonStreak(x1, y1, x2, y2, s, w, alpha)
+          drawHolographicStreak(x1, y1, x2, y2, s, w, alpha, depthNorm, false)
         }
 
         rafId = requestAnimationFrame(render)
@@ -378,6 +462,8 @@ export function HyperspaceCanvas({
             s.startColor = fresh.startColor
             s.endColor = fresh.endColor
             s.isGradient = fresh.isGradient
+            s.farColor = fresh.farColor
+            s.polarity = fresh.polarity
           } else {
             s.z = -3
           }
@@ -398,6 +484,8 @@ export function HyperspaceCanvas({
             s.startColor = fresh.startColor
             s.endColor = fresh.endColor
             s.isGradient = fresh.isGradient
+            s.farColor = fresh.farColor
+            s.polarity = fresh.polarity
           } else {
             s.z = -3
           }
@@ -430,7 +518,7 @@ export function HyperspaceCanvas({
         const birthFade = Math.min(1, (Z_MAX - clampedTailZ + 0.08) / 0.14)
         const alpha = warpEnergy * birthFade * (0.62 + proximity * 0.38) * s.brightness
 
-        drawNeonStreak(x1, y1, x2, y2, s, beamWidth, alpha)
+        drawHolographicStreak(x1, y1, x2, y2, s, beamWidth, alpha, depthNorm, true)
       }
 
       // Horizontal CRT scanlines every 2px (rgba(0, 0, 0, 0.35)) ONLY during peak (300ms - 780ms)

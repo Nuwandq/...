@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 
 export interface CapturedRect {
   left: number
@@ -11,6 +11,30 @@ interface CmdSceneProps {
   onAcceptYes: (yesRect: CapturedRect | null) => void
 }
 
+type ScreenEdge = 'left' | 'right' | 'top' | 'bottom'
+
+interface EdgePlacement {
+  edge: ScreenEdge
+  coordPx: number
+  /** 21.5% - 23.5% outside viewport edge (76.5% - 78.5% cleanly inside) */
+  clipPct: number
+}
+
+type Phase1State =
+  | 'inline'
+  | 'bouncing'
+  | 'morphing'
+  | 'nice_try_hold'
+  | 'nice_try_exit'
+  | 'phase2'
+
+type Phase2State =
+  | 'inactive'
+  | 'waiting'
+  | 'edge_init'
+  | 'edge_peek'
+  | 'edge_retract'
+
 const PROMPT_TEXT = 'SHALL WE BEGIN?'
 const YES_TEXT = '> /YES'
 const NO_TEXT = '/NO'
@@ -18,10 +42,14 @@ const NO_TEXT = '/NO'
 const PROMPT_CHAR_MS = 72 // 15 chars -> 1080ms (~1.1s)
 const OPTIONS_DELAY_MS = 280 // ~0.28s pause after title completes
 const OPTIONS_FADE_MS = 500 // ~0.5s smooth fade-in
-const ESCAPE_TRANSITION_MS = 400
-const ESCAPE_COOLDOWN_MS = 420
-const ESCAPE_PROXIMITY_PX = 34
-const MAX_ESCAPES = 4
+
+// Phase 1 constants (strictly 100% in-screen)
+const PHASE1_PROXIMITY_PX = 100
+const PHASE1_SPRING_MS = 380
+const PHASE1_COOLDOWN_MS = 380
+const PHASE1_MARGIN_RATIO = 0.1 // minimum 10% margin from all 4 screen edges
+const PHASE1_MIN_DIST_PX = 160 // minimum 160px jump from previous position
+const PHASE1_MAX_ESCAPES = 4 // 4 in-screen escapes -> 5th approach triggers NICE TRY
 
 const MORPH_SEQUENCE = [
   '/NO',
@@ -37,79 +65,77 @@ const MORPH_SEQUENCE = [
   'NICE TR',
   'NICE TRY',
 ]
-const MORPH_STEP_MS = 70 // 11 steps -> 770ms gradual morph
-const NICE_TRY_HOLD_MS = 1000 // 1.0s hold
-const NICE_TRY_FADE_MS = 400 // 0.4s smooth fade-out
-const PEEK_WAIT_MS = 2600 // ~2.6s fixed interval between peek cycles
-const PEEK_SLIDE_IN_MS = 720
-const PEEK_WIGGLE_MS = 1100
-const PEEK_SLIDE_OUT_MS = 620
-const PEEK_FLEE_MS = 150 // rapid 150ms snap retreat when chased
-const PEEK_PROXIMITY_PX = 110
+const MORPH_STEP_MS = 68 // ~748ms erase /NO & type NICE TRY
+const NICE_TRY_HOLD_MS = 1300 // ~1.3s hold after typing completes
+const NICE_TRY_EXIT_MS = 260 // sharp vertical CRT collapse
 
-const VIEWPORT_MARGIN_PX = 40
+// Phase 2 constants (edge-peek ONLY after Phase 1 NICE TRY completely exits)
+const PHASE2_INITIAL_DELAY_MS = 1200 // 1.2s pause after NICE TRY disappears
+const PHASE2_PROXIMITY_PX = 95 // ~95px chase trigger on peeking /NO
+const PHASE2_EMERGE_MS = 360 // spring emergence from edge
+const PHASE2_ARRIVAL_LOCK_MS = 300
+const PHASE2_RETRACT_MS = 160 // fast ~160ms retreat off edge
+const PHASE2_MIN_REAPPEAR_MS = 800 // ~800ms - 1400ms random delay before next edge
+const PHASE2_MAX_REAPPEAR_MS = 1400
 
-type NoPhase =
-  | 'inline'
-  | 'escaping'
-  | 'morphing'
-  | 'nice_try'
-  | 'fading_out'
-  | 'waiting_peek'
-  | 'peek_init'
-  | 'peek_in'
-  | 'peek_wiggle'
-  | 'peek_out'
-  | 'peek_flee'
-  | 'done'
+const ALL_EDGES: ReadonlyArray<ScreenEdge> = ['left', 'right', 'top', 'bottom']
 
 export function CmdScene({ onAcceptYes }: CmdSceneProps) {
   const [typedPrompt, setTypedPrompt] = useState('')
   const [optionsVisible, setOptionsVisible] = useState(false)
   const [evasionReady, setEvasionReady] = useState(false)
 
-  const [noPhase, setNoPhase] = useState<NoPhase>('inline')
-  const [noText, setNoText] = useState(NO_TEXT)
-  const [noPos, setNoPos] = useState<{ x: number; y: number } | null>(null)
-  const [noAnimateMove, setNoAnimateMove] = useState(false)
-  const [noOpacity, setNoOpacity] = useState(1)
-  const [peekSide, setPeekSide] = useState<'left' | 'right'>('right')
+  // Phase 1 state (in-screen escapes + NICE TRY)
+  const [phase1, setPhase1] = useState<Phase1State>('inline')
+  const [phase1Text, setPhase1Text] = useState(NO_TEXT)
+  const [phase1Pos, setPhase1Pos] = useState<{ x: number; y: number } | null>(null)
+  const [phase1Animate, setPhase1Animate] = useState(false)
+
+  // Phase 2 state (4-edge clipped peek loop)
+  const [phase2, setPhase2] = useState<Phase2State>('inactive')
+  const [edgePlacement, setEdgePlacement] = useState<EdgePlacement | null>(null)
 
   const titleRef = useRef<HTMLDivElement | null>(null)
   const yesRef = useRef<HTMLButtonElement | null>(null)
   const inlineNoRef = useRef<HTMLButtonElement | null>(null)
   const floatingNoRef = useRef<HTMLButtonElement | null>(null)
-  const peekTextRef = useRef<HTMLSpanElement | null>(null)
+  const edgeNoRef = useRef<HTMLSpanElement | null>(null)
 
-  const noPhaseRef = useRef<NoPhase>('inline')
+  const phase1Ref = useRef<Phase1State>('inline')
+  const phase2Ref = useRef<Phase2State>('inactive')
   const escapeCountRef = useRef(0)
   const morphStartedRef = useRef(false)
-  const lastEscapeTimeRef = useRef(0)
+  const lastPhase1JumpRef = useRef(0)
+  const phase2ArmedRef = useRef(false)
+  const prevEdgeRef = useRef<EdgePlacement | null>(null)
+  const lastCursorRef = useRef<{ x: number; y: number } | null>(null)
+
   const timersRef = useRef<number[]>([])
-  const peekTimersRef = useRef<number[]>([])
   const rafsRef = useRef<number[]>([])
 
   useEffect(() => {
-    noPhaseRef.current = noPhase
-  }, [noPhase])
+    phase1Ref.current = phase1
+  }, [phase1])
+
+  useEffect(() => {
+    phase2Ref.current = phase2
+  }, [phase2])
+
+  const clearAllTimers = useCallback(() => {
+    for (const id of timersRef.current) {
+      window.clearTimeout(id)
+    }
+    for (const id of rafsRef.current) {
+      window.cancelAnimationFrame(id)
+    }
+    timersRef.current = []
+    rafsRef.current = []
+  }, [])
 
   const scheduleTimeout = useCallback((fn: () => void, delay: number) => {
     const id = window.setTimeout(fn, delay)
     timersRef.current.push(id)
     return id
-  }, [])
-
-  const schedulePeekTimeout = useCallback((fn: () => void, delay: number) => {
-    const id = window.setTimeout(fn, delay)
-    peekTimersRef.current.push(id)
-    return id
-  }, [])
-
-  const clearPeekTimers = useCallback(() => {
-    for (const id of peekTimersRef.current) {
-      window.clearTimeout(id)
-    }
-    peekTimersRef.current = []
   }, [])
 
   const scheduleRaf = useCallback((fn: () => void) => {
@@ -120,20 +146,9 @@ export function CmdScene({ onAcceptYes }: CmdSceneProps) {
 
   useEffect(() => {
     return () => {
-      for (const id of timersRef.current) {
-        window.clearTimeout(id)
-      }
-      for (const id of peekTimersRef.current) {
-        window.clearTimeout(id)
-      }
-      for (const id of rafsRef.current) {
-        window.cancelAnimationFrame(id)
-      }
-      timersRef.current = []
-      peekTimersRef.current = []
-      rafsRef.current = []
+      clearAllTimers()
     }
-  }, [])
+  }, [clearAllTimers])
 
   // Entrance: ~1.08s typewriter -> 0.28s pause -> 0.5s options fade-in
   useEffect(() => {
@@ -166,157 +181,37 @@ export function CmdScene({ onAcceptYes }: CmdSceneProps) {
     }
   }, [])
 
-  const scheduleNextPeek = useCallback(
-    (delayMs: number) => {
-      clearPeekTimers()
-      noPhaseRef.current = 'waiting_peek'
-      setNoPhase('waiting_peek')
+  // ---------------------------------------------------------------------------
+  // PHASE 1: STRICTLY IN-SCREEN SAFE POSITIONING (>= 10% margin, >= 160px jump)
+  // ---------------------------------------------------------------------------
+  const pickPhase1SafePos = useCallback(
+    (
+      elemW: number,
+      elemH: number,
+      prevCenter: { x: number; y: number } | null,
+      cursor: { x: number; y: number } | null
+    ): { x: number; y: number } => {
+      const vw = window.innerWidth
+      const vh = window.innerHeight
 
-      schedulePeekTimeout(() => {
-        if (noPhaseRef.current !== 'waiting_peek') return
-        const chosenSide: 'left' | 'right' = Math.random() > 0.5 ? 'right' : 'left'
-        setPeekSide(chosenSide)
-        noPhaseRef.current = 'peek_init'
-        setNoPhase('peek_init')
+      const marginX = vw * PHASE1_MARGIN_RATIO
+      const marginY = vh * PHASE1_MARGIN_RATIO
 
-        scheduleRaf(() => {
-          scheduleRaf(() => {
-            if (noPhaseRef.current !== 'peek_init') return
-            noPhaseRef.current = 'peek_in'
-            setNoPhase('peek_in')
+      const minX = marginX
+      const maxX = Math.max(minX, vw - elemW - marginX)
+      const minY = marginY
+      const maxY = Math.max(minY, vh - elemH - marginY)
 
-            schedulePeekTimeout(() => {
-              if (noPhaseRef.current !== 'peek_in') return
-              noPhaseRef.current = 'peek_wiggle'
-              setNoPhase('peek_wiggle')
-
-              schedulePeekTimeout(() => {
-                if (noPhaseRef.current !== 'peek_wiggle') return
-                noPhaseRef.current = 'peek_out'
-                setNoPhase('peek_out')
-
-                schedulePeekTimeout(() => {
-                  if (noPhaseRef.current !== 'peek_out') return
-                  scheduleNextPeek(PEEK_WAIT_MS)
-                }, PEEK_SLIDE_OUT_MS + 30)
-              }, PEEK_WIGGLE_MS)
-            }, PEEK_SLIDE_IN_MS + 30)
-          })
-        })
-      }, delayMs)
-    },
-    [clearPeekTimers, schedulePeekTimeout, scheduleRaf]
-  )
-
-  const triggerPeekFlee = useCallback(() => {
-    const phase = noPhaseRef.current
-    if (phase !== 'peek_in' && phase !== 'peek_wiggle') return
-
-    clearPeekTimers()
-    noPhaseRef.current = 'peek_flee'
-    setNoPhase('peek_flee')
-
-    schedulePeekTimeout(() => {
-      if (noPhaseRef.current !== 'peek_flee') return
-      scheduleNextPeek(PEEK_WAIT_MS)
-    }, PEEK_FLEE_MS + 30)
-  }, [clearPeekTimers, scheduleNextPeek, schedulePeekTimeout])
-
-  const startMorphAndPeekSequence = useCallback(() => {
-    if (morphStartedRef.current) return
-    morphStartedRef.current = true
-
-    noPhaseRef.current = 'morphing'
-    setNoPhase('morphing')
-
-    // Gradual transformation /NO -> NICE TRY (~770ms)
-    for (let i = 1; i < MORPH_SEQUENCE.length; i++) {
-      const stepText = MORPH_SEQUENCE[i]
-      const stepOpacity =
-        i <= 3 ? Math.max(0.45, 1 - i * 0.16) : Math.min(1, 0.55 + (i - 3) * 0.08)
-      scheduleTimeout(() => {
-        setNoText(stepText)
-        setNoOpacity(stepOpacity)
-      }, i * MORPH_STEP_MS)
-    }
-
-    const morphDoneAt = (MORPH_SEQUENCE.length - 1) * MORPH_STEP_MS
-
-    // Hold NICE TRY for 1.0s (evasion stays active!)
-    scheduleTimeout(() => {
-      noPhaseRef.current = 'nice_try'
-      setNoPhase('nice_try')
-      setNoText('NICE TRY')
-      setNoOpacity(1)
-    }, morphDoneAt)
-
-    // Smooth fade-out over 0.4s (evasion still active until vanished!)
-    const fadeStartAt = morphDoneAt + NICE_TRY_HOLD_MS
-    scheduleTimeout(() => {
-      noPhaseRef.current = 'fading_out'
-      setNoPhase('fading_out')
-      setNoOpacity(0)
-    }, fadeStartAt)
-
-    const vanishedAt = fadeStartAt + NICE_TRY_FADE_MS
-    scheduleTimeout(() => {
-      scheduleNextPeek(PEEK_WAIT_MS)
-    }, vanishedAt)
-  }, [scheduleNextPeek, scheduleTimeout])
-
-  const triggerEscape = useCallback(
-    (cursorX: number, cursorY: number) => {
-      const phase = noPhaseRef.current
-      const canEvade =
-        phase === 'inline' ||
-        phase === 'escaping' ||
-        phase === 'morphing' ||
-        phase === 'nice_try' ||
-        phase === 'fading_out'
-      if (!canEvade) return
-
-      const now = performance.now()
-      if (now - lastEscapeTimeRef.current < ESCAPE_COOLDOWN_MS) return
-      lastEscapeTimeRef.current = now
-
-      const activeBtn =
-        phase === 'inline' ? inlineNoRef.current : floatingNoRef.current
-      if (!activeBtn) return
-
-      const btnRect = activeBtn.getBoundingClientRect()
       const titleRect = titleRef.current?.getBoundingClientRect()
       const yesRect = yesRef.current?.getBoundingClientRect()
+      const pad = 36
 
-      const nextCount = escapeCountRef.current + 1
-      escapeCountRef.current = nextCount
-      const shouldStartMorph = !morphStartedRef.current && nextCount >= MAX_ESCAPES
-      const reserveNiceTryWidth =
-        shouldStartMorph ||
-        morphStartedRef.current ||
-        phase === 'morphing' ||
-        phase === 'nice_try' ||
-        phase === 'fading_out'
-
-      const targetWidth = reserveNiceTryWidth
-        ? Math.max(btnRect.width, 260)
-        : Math.max(btnRect.width, 96)
-      const targetHeight = Math.max(btnRect.height, 48)
-
-      const minX = VIEWPORT_MARGIN_PX
-      const maxX = Math.max(minX, window.innerWidth - targetWidth - VIEWPORT_MARGIN_PX)
-      const minY = VIEWPORT_MARGIN_PX
-      const maxY = Math.max(minY, window.innerHeight - targetHeight - VIEWPORT_MARGIN_PX)
-
-      let nextX = minX
-      let nextY = minY
-
-      const overlapsRect = (
+      const overlaps = (
         x: number,
         y: number,
         w: number,
         h: number,
-        rect: DOMRect | undefined,
-        pad: number
+        rect: DOMRect | undefined
       ) => {
         if (!rect) return false
         return (
@@ -327,98 +222,390 @@ export function CmdScene({ onAcceptYes }: CmdSceneProps) {
         )
       }
 
-      for (let attempt = 0; attempt < 40; attempt++) {
+      let bestFallback: { x: number; y: number; score: number } | null = null
+
+      for (let attempt = 0; attempt < 120; attempt++) {
         const candX = minX + Math.random() * (maxX - minX)
         const candY = minY + Math.random() * (maxY - minY)
 
-        const candCx = candX + targetWidth * 0.5
-        const candCy = candY + targetHeight * 0.5
+        if (
+          overlaps(candX, candY, elemW, elemH, titleRect) ||
+          overlaps(candX, candY, elemW, elemH, yesRect)
+        ) {
+          continue
+        }
 
-        const distCursor = Math.hypot(candCx - cursorX, candCy - cursorY)
-        const distPrev = Math.hypot(
-          candCx - (btnRect.left + btnRect.width * 0.5),
-          candCy - (btnRect.top + btnRect.height * 0.5)
-        )
+        const candCx = candX + elemW * 0.5
+        const candCy = candY + elemH * 0.5
 
-        const hitsTitle = overlapsRect(candX, candY, targetWidth, targetHeight, titleRect, 24)
-        const hitsYes = overlapsRect(candX, candY, targetWidth, targetHeight, yesRect, 32)
+        const distPrev = prevCenter
+          ? Math.hypot(candCx - prevCenter.x, candCy - prevCenter.y)
+          : Infinity
+        const distCursor = cursor
+          ? Math.hypot(candCx - cursor.x, candCy - cursor.y)
+          : Infinity
 
-        nextX = candX
-        nextY = candY
+        if (distPrev >= PHASE1_MIN_DIST_PX && distCursor >= 180) {
+          return { x: Math.round(candX), y: Math.round(candY) }
+        }
 
-        if (distCursor > 210 && distPrev > 160 && !hitsTitle && !hitsYes) {
-          break
+        const score = Math.min(distPrev, 360) + Math.min(distCursor, 300)
+        if (!bestFallback || score > bestFallback.score) {
+          bestFallback = { x: candX, y: candY, score }
         }
       }
 
-      const roundedNext = { x: Math.round(nextX), y: Math.round(nextY) }
+      return bestFallback
+        ? { x: Math.round(bestFallback.x), y: Math.round(bestFallback.y) }
+        : { x: Math.round(minX), y: Math.round(minY) }
+    },
+    []
+  )
 
-      if (phase === 'inline') {
-        setNoAnimateMove(false)
-        setNoPos({ x: Math.round(btnRect.left), y: Math.round(btnRect.top) })
-        noPhaseRef.current = 'escaping'
-        setNoPhase('escaping')
+  // ---------------------------------------------------------------------------
+  // PHASE 2: 4-EDGE RANDOM PEEK POSITIONING (20%-25% clipped outside, 75%-80% inside)
+  // ---------------------------------------------------------------------------
+  const pickPhase2Edge = useCallback((): EdgePlacement => {
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const prev = prevEdgeRef.current
+
+    const inlineRect = inlineNoRef.current?.getBoundingClientRect()
+    const elemW = Math.max(inlineRect?.width ?? 110, 96)
+    const elemH = Math.max(inlineRect?.height ?? 56, 48)
+
+    const titleRect = titleRef.current?.getBoundingClientRect()
+    const yesRect = yesRef.current?.getBoundingClientRect()
+    const pad = 40
+
+    const overlaps = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      rect: DOMRect | undefined
+    ) => {
+      if (!rect) return false
+      return (
+        x < rect.right + pad &&
+        x + w > rect.left - pad &&
+        y < rect.bottom + pad &&
+        y + h > rect.top - pad
+      )
+    }
+
+    // Never repeat the same edge consecutively
+    const candidateEdges = ALL_EDGES.filter((e) => e !== prev?.edge)
+    const shuffled = [...candidateEdges].sort(() => Math.random() - 0.5)
+
+    for (const edge of shuffled) {
+      const isVerticalEdge = edge === 'left' || edge === 'right'
+      // 21.5% - 23.5% clipped outside -> 76.5% - 78.5% inside, stays within 20%-25% during head-shake
+      const clipPct = 21.5 + Math.random() * 2.0
+
+      const minCoord = isVerticalEdge
+        ? Math.max(28, vh * 0.08)
+        : Math.max(28, vw * 0.08)
+      const maxCoord = isVerticalEdge
+        ? Math.max(minCoord, vh - elemH - Math.max(28, vh * 0.08))
+        : Math.max(minCoord, vw - elemW - Math.max(28, vw * 0.08))
+
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const coordPx = minCoord + Math.random() * (maxCoord - minCoord)
+
+        // Never repeat the same alignment band along the axis
+        if (prev && Math.abs(coordPx - prev.coordPx) < 120) {
+          continue
+        }
+
+        let boxX = 0
+        let boxY = 0
+        if (edge === 'left') {
+          boxX = -(elemW * (clipPct / 100))
+          boxY = coordPx
+        } else if (edge === 'right') {
+          boxX = vw - elemW * (1 - clipPct / 100)
+          boxY = coordPx
+        } else if (edge === 'top') {
+          boxX = coordPx
+          boxY = -(elemH * (clipPct / 100))
+        } else {
+          boxX = coordPx
+          boxY = vh - elemH * (1 - clipPct / 100)
+        }
+
+        if (
+          overlaps(boxX, boxY, elemW, elemH, titleRect) ||
+          overlaps(boxX, boxY, elemW, elemH, yesRect)
+        ) {
+          continue
+        }
+
+        const cursor = lastCursorRef.current
+        if (cursor) {
+          const visCx = Math.max(0, Math.min(vw, boxX + elemW * 0.5))
+          const visCy = Math.max(0, Math.min(vh, boxY + elemH * 0.5))
+          if (Math.hypot(visCx - cursor.x, visCy - cursor.y) < 175) {
+            continue
+          }
+        }
+
+        const chosen: EdgePlacement = {
+          edge,
+          coordPx: Math.round(coordPx),
+          clipPct: Number(clipPct.toFixed(1)),
+        }
+        prevEdgeRef.current = chosen
+        return chosen
+      }
+    }
+
+    const fallbackEdge = shuffled[0]
+    const isVertical = fallbackEdge === 'left' || fallbackEdge === 'right'
+    const fallback: EdgePlacement = {
+      edge: fallbackEdge,
+      coordPx: Math.round(isVertical ? vh * 0.14 : vw * 0.12),
+      clipPct: 22.5,
+    }
+    prevEdgeRef.current = fallback
+    return fallback
+  }, [])
+
+  const schedulePhase2Peek = useCallback(
+    (delayMs: number) => {
+      phase2ArmedRef.current = false
+      phase2Ref.current = 'waiting'
+      setPhase2('waiting')
+
+      scheduleTimeout(() => {
+        if (phase1Ref.current !== 'phase2' || phase2Ref.current !== 'waiting') return
+
+        const nextEdge = pickPhase2Edge()
+        setEdgePlacement(nextEdge)
+        phase2Ref.current = 'edge_init'
+        setPhase2('edge_init')
 
         scheduleRaf(() => {
           scheduleRaf(() => {
-            setNoAnimateMove(true)
-            setNoPos(roundedNext)
+            if (phase2Ref.current !== 'edge_init') return
+            phase2Ref.current = 'edge_peek'
+            setPhase2('edge_peek')
+
+            scheduleTimeout(() => {
+              if (phase2Ref.current === 'edge_peek') {
+                phase2ArmedRef.current = true
+              }
+            }, PHASE2_ARRIVAL_LOCK_MS)
+          })
+        })
+      }, delayMs)
+    },
+    [pickPhase2Edge, scheduleRaf, scheduleTimeout]
+  )
+
+  const handlePhase2Retreat = useCallback(() => {
+    if (!phase2ArmedRef.current || phase2Ref.current !== 'edge_peek') return
+
+    phase2ArmedRef.current = false
+    phase2Ref.current = 'edge_retract'
+    setPhase2('edge_retract')
+
+    scheduleTimeout(() => {
+      if (phase2Ref.current !== 'edge_retract') return
+      const nextWait =
+        PHASE2_MIN_REAPPEAR_MS +
+        Math.random() * (PHASE2_MAX_REAPPEAR_MS - PHASE2_MIN_REAPPEAR_MS)
+      schedulePhase2Peek(Math.round(nextWait))
+    }, PHASE2_RETRACT_MS + 20)
+  }, [schedulePhase2Peek, scheduleTimeout])
+
+  // ---------------------------------------------------------------------------
+  // PHASE 1: NICE TRY MORPH -> 1.3s HOLD -> SHARP EXIT -> HANDOFF TO PHASE 2
+  // ---------------------------------------------------------------------------
+  const startNiceTrySequence = useCallback(() => {
+    if (morphStartedRef.current) return
+    morphStartedRef.current = true
+
+    phase1Ref.current = 'morphing'
+    setPhase1('morphing')
+
+    // Erase /NO and type NICE TRY letter by letter in electric purple #B026FF
+    for (let i = 1; i < MORPH_SEQUENCE.length; i++) {
+      const stepText = MORPH_SEQUENCE[i]
+      scheduleTimeout(() => {
+        setPhase1Text(stepText)
+      }, i * MORPH_STEP_MS)
+    }
+
+    const morphDoneAt = (MORPH_SEQUENCE.length - 1) * MORPH_STEP_MS
+
+    scheduleTimeout(() => {
+      if (phase1Ref.current !== 'morphing') return
+      phase1Ref.current = 'nice_try_hold'
+      setPhase1('nice_try_hold')
+      setPhase1Text('NICE TRY')
+    }, morphDoneAt)
+
+    // ~1.3s after NICE TRY finishes typing -> sharp vertical CRT exit -> Phase 2
+    const exitStartAt = morphDoneAt + NICE_TRY_HOLD_MS
+    scheduleTimeout(() => {
+      phase1Ref.current = 'nice_try_exit'
+      setPhase1('nice_try_exit')
+    }, exitStartAt)
+
+    scheduleTimeout(() => {
+      phase1Ref.current = 'phase2'
+      setPhase1('phase2')
+      // Begin Phase 2 ONLY after Phase 1 NICE TRY has completely vanished (+ 1.2s pause)
+      schedulePhase2Peek(PHASE2_INITIAL_DELAY_MS)
+    }, exitStartAt + NICE_TRY_EXIT_MS + 20)
+  }, [schedulePhase2Peek, scheduleTimeout])
+
+  const handlePhase1Chase = useCallback(
+    (cursorX: number, cursorY: number) => {
+      const p1 = phase1Ref.current
+      if (
+        p1 !== 'inline' &&
+        p1 !== 'bouncing' &&
+        p1 !== 'morphing' &&
+        p1 !== 'nice_try_hold'
+      ) {
+        return
+      }
+
+      const now = performance.now()
+      if (now - lastPhase1JumpRef.current < PHASE1_COOLDOWN_MS) return
+      lastPhase1JumpRef.current = now
+
+      const activeBtn =
+        p1 === 'inline' ? inlineNoRef.current : floatingNoRef.current
+      if (!activeBtn) return
+
+      const btnRect = activeBtn.getBoundingClientRect()
+      const prevCenter = {
+        x: btnRect.left + btnRect.width * 0.5,
+        y: btnRect.top + btnRect.height * 0.5,
+      }
+
+      // 5th approach (after 4 completed in-screen escapes): trigger NICE TRY in a safe in-screen spot
+      if (p1 === 'bouncing' && escapeCountRef.current >= PHASE1_MAX_ESCAPES && !morphStartedRef.current) {
+        const niceTryW = Math.max(btnRect.width * 2.65, 290)
+        const niceTryH = Math.max(btnRect.height, 48)
+        const safePos = pickPhase1SafePos(niceTryW, niceTryH, prevCenter, {
+          x: cursorX,
+          y: cursorY,
+        })
+
+        setPhase1Animate(true)
+        setPhase1Pos(safePos)
+        startNiceTrySequence()
+        return
+      }
+
+      // Continued in-screen escape while NICE TRY is typing or holding
+      if (p1 === 'morphing' || p1 === 'nice_try_hold') {
+        const niceTryW = Math.max(btnRect.width, 290)
+        const niceTryH = Math.max(btnRect.height, 48)
+        const safePos = pickPhase1SafePos(niceTryW, niceTryH, prevCenter, {
+          x: cursorX,
+          y: cursorY,
+        })
+
+        setPhase1Animate(true)
+        setPhase1Pos(safePos)
+        return
+      }
+
+      // Escapes 1, 2, 3, 4: strictly 100% inside screen with spring bounce
+      const nextCount = escapeCountRef.current + 1
+      escapeCountRef.current = nextCount
+
+      const elemW = Math.max(btnRect.width, 96)
+      const elemH = Math.max(btnRect.height, 48)
+      const safePos = pickPhase1SafePos(elemW, elemH, prevCenter, {
+        x: cursorX,
+        y: cursorY,
+      })
+
+      if (p1 === 'inline') {
+        setPhase1Animate(false)
+        setPhase1Pos({ x: Math.round(btnRect.left), y: Math.round(btnRect.top) })
+        phase1Ref.current = 'bouncing'
+        setPhase1('bouncing')
+
+        scheduleRaf(() => {
+          scheduleRaf(() => {
+            setPhase1Animate(true)
+            setPhase1Pos(safePos)
           })
         })
       } else {
-        setNoAnimateMove(true)
-        setNoPos(roundedNext)
-      }
-
-      if (shouldStartMorph) {
-        scheduleTimeout(() => {
-          startMorphAndPeekSequence()
-        }, 220)
+        setPhase1Animate(true)
+        setPhase1Pos(safePos)
       }
     },
-    [scheduleRaf, scheduleTimeout, startMorphAndPeekSequence]
+    [pickPhase1SafePos, scheduleRaf, startNiceTrySequence]
   )
 
-  // Global proximity listener for both floating /NO (including NICE TRY) and peeking /NO reflex
+  // Global proximity listener cleanly separated by active phase
   useEffect(() => {
     if (!evasionReady) return
 
     const handlePointerMove = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse') return
-      const phase = noPhaseRef.current
+      lastCursorRef.current = { x: e.clientX, y: e.clientY }
 
-      // Active escape reflex while peeking from screen edge
-      if (phase === 'peek_in' || phase === 'peek_wiggle') {
-        const peekEl = peekTextRef.current
-        if (!peekEl) return
-        const rect = peekEl.getBoundingClientRect()
-        const dx = Math.max(rect.left - e.clientX, 0, e.clientX - rect.right)
-        const dy = Math.max(rect.top - e.clientY, 0, e.clientY - rect.bottom)
-        if (Math.hypot(dx, dy) <= PEEK_PROXIMITY_PX) {
-          triggerPeekFlee()
+      // Phase 2 proximity (~95px on visible portion of edge-peeking /NO)
+      if (phase1Ref.current === 'phase2') {
+        if (!phase2ArmedRef.current || phase2Ref.current !== 'edge_peek') return
+        const el = edgeNoRef.current
+        if (!el) return
+        const rect = el.getBoundingClientRect()
+        const visLeft = Math.max(0, rect.left)
+        const visRight = Math.min(window.innerWidth, rect.right)
+        const visTop = Math.max(0, rect.top)
+        const visBottom = Math.min(window.innerHeight, rect.bottom)
+        if (visRight <= visLeft || visBottom <= visTop) return
+
+        const dx = Math.max(visLeft - e.clientX, 0, e.clientX - visRight)
+        const dy = Math.max(visTop - e.clientY, 0, e.clientY - visBottom)
+        if (Math.hypot(dx, dy) <= PHASE2_PROXIMITY_PX) {
+          handlePhase2Retreat()
         }
         return
       }
 
-      // Active evasion during /NO and NICE TRY until completely vanished
-      const canEvade =
-        phase === 'inline' ||
-        phase === 'escaping' ||
-        phase === 'morphing' ||
-        phase === 'nice_try' ||
-        phase === 'fading_out'
-      if (!canEvade) return
+      // Phase 1 proximity (~100px on in-screen /NO and NICE TRY)
+      const p1 = phase1Ref.current
+      if (
+        p1 !== 'inline' &&
+        p1 !== 'bouncing' &&
+        p1 !== 'morphing' &&
+        p1 !== 'nice_try_hold'
+      ) {
+        return
+      }
 
       const activeBtn =
-        phase === 'inline' ? inlineNoRef.current : floatingNoRef.current
+        p1 === 'inline' ? inlineNoRef.current : floatingNoRef.current
       if (!activeBtn) return
 
       const rect = activeBtn.getBoundingClientRect()
+      let prox = PHASE1_PROXIMITY_PX
+      if (p1 === 'inline') {
+        const yesRect = yesRef.current?.getBoundingClientRect()
+        if (yesRect) {
+          prox = Math.min(
+            PHASE1_PROXIMITY_PX,
+            Math.max(36, (yesRect.left - rect.right) * 0.45)
+          )
+        }
+      }
+
       const dx = Math.max(rect.left - e.clientX, 0, e.clientX - rect.right)
       const dy = Math.max(rect.top - e.clientY, 0, e.clientY - rect.bottom)
-
-      if (Math.hypot(dx, dy) <= ESCAPE_PROXIMITY_PX) {
-        triggerEscape(e.clientX, e.clientY)
+      if (Math.hypot(dx, dy) <= prox) {
+        handlePhase1Chase(e.clientX, e.clientY)
       }
     }
 
@@ -426,44 +613,72 @@ export function CmdScene({ onAcceptYes }: CmdSceneProps) {
     return () => {
       window.removeEventListener('pointermove', handlePointerMove)
     }
-  }, [evasionReady, triggerEscape, triggerPeekFlee])
+  }, [evasionReady, handlePhase1Chase, handlePhase2Retreat])
 
-  const showFloatingNo =
-    noPos !== null &&
-    (noPhase === 'escaping' ||
-      noPhase === 'morphing' ||
-      noPhase === 'nice_try' ||
-      noPhase === 'fading_out')
+  // Render helpers for Phase 1
+  const showPhase1Floating =
+    phase1Pos !== null &&
+    (phase1 === 'bouncing' ||
+      phase1 === 'morphing' ||
+      phase1 === 'nice_try_hold' ||
+      phase1 === 'nice_try_exit')
 
-  const showPeek =
-    noPhase === 'peek_init' ||
-    noPhase === 'peek_in' ||
-    noPhase === 'peek_wiggle' ||
-    noPhase === 'peek_out' ||
-    noPhase === 'peek_flee'
+  const isNiceTryPurple =
+    phase1 === 'morphing' ||
+    phase1 === 'nice_try_hold' ||
+    phase1 === 'nice_try_exit'
 
-  const getPeekTransform = () => {
-    if (peekSide === 'right') {
-      if (noPhase === 'peek_in' || noPhase === 'peek_wiggle') {
-        return 'translate3d(44%, -50%, 0)'
-      }
-      return 'translate3d(105%, -50%, 0)'
+  // Render helpers for Phase 2
+  const showPhase2Edge =
+    phase1 === 'phase2' &&
+    edgePlacement !== null &&
+    (phase2 === 'edge_init' || phase2 === 'edge_peek' || phase2 === 'edge_retract')
+
+  const getPhase2Transform = (): string => {
+    if (!edgePlacement) return 'translate3d(0, 0, 0)'
+    const { edge, clipPct } = edgePlacement
+    const peeking = phase2 === 'edge_peek'
+
+    if (edge === 'left') {
+      return peeking ? `translate3d(-${clipPct}%, 0, 0)` : 'translate3d(-118%, 0, 0)'
     }
-    if (noPhase === 'peek_in' || noPhase === 'peek_wiggle') {
-      return 'translate3d(-44%, -50%, 0)'
+    if (edge === 'right') {
+      return peeking ? `translate3d(${clipPct}%, 0, 0)` : 'translate3d(118%, 0, 0)'
     }
-    return 'translate3d(-105%, -50%, 0)'
+    if (edge === 'top') {
+      return peeking ? `translate3d(0, -${clipPct}%, 0)` : 'translate3d(0, -118%, 0)'
+    }
+    return peeking ? `translate3d(0, ${clipPct}%, 0)` : 'translate3d(0, 118%, 0)'
   }
 
-  const getPeekTransition = () => {
-    if (noPhase === 'peek_init') return 'none'
-    if (noPhase === 'peek_flee') {
-      return `transform ${PEEK_FLEE_MS}ms cubic-bezier(0.2, 0, 1, 1)`
+  const getPhase2Transition = (): string => {
+    if (phase2 === 'edge_init') return 'none'
+    if (phase2 === 'edge_retract') {
+      return `transform ${PHASE2_RETRACT_MS}ms cubic-bezier(0.55, 0, 1, 0.45)`
     }
-    if (noPhase === 'peek_out') {
-      return `transform ${PEEK_SLIDE_OUT_MS}ms cubic-bezier(0.55, 0, 1, 0.45)`
+    return `transform ${PHASE2_EMERGE_MS}ms cubic-bezier(0.34, 1.56, 0.64, 1)`
+  }
+
+  const getPhase2PositionStyle = (): CSSProperties => {
+    if (!edgePlacement) return {}
+    if (edgePlacement.edge === 'left') {
+      return { left: 0, top: `${edgePlacement.coordPx}px` }
     }
-    return `transform ${PEEK_SLIDE_IN_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
+    if (edgePlacement.edge === 'right') {
+      return { right: 0, top: `${edgePlacement.coordPx}px` }
+    }
+    if (edgePlacement.edge === 'top') {
+      return { top: 0, left: `${edgePlacement.coordPx}px` }
+    }
+    return { bottom: 0, left: `${edgePlacement.coordPx}px` }
+  }
+
+  const getPhase2ShakeClass = (): string | undefined => {
+    if (!edgePlacement || phase2 !== 'edge_peek') return undefined
+    if (edgePlacement.edge === 'left') return 'no-edge-shake-left'
+    if (edgePlacement.edge === 'right') return 'no-edge-shake-right'
+    if (edgePlacement.edge === 'top') return 'no-edge-shake-top'
+    return 'no-edge-shake-bottom'
   }
 
   return (
@@ -528,14 +743,14 @@ export function CmdScene({ onAcceptYes }: CmdSceneProps) {
           ref={inlineNoRef}
           type="button"
           onPointerEnter={(e) => {
-            if (evasionReady && noPhase === 'inline') {
-              triggerEscape(e.clientX, e.clientY)
+            if (evasionReady && phase1 === 'inline') {
+              handlePhase1Chase(e.clientX, e.clientY)
             }
           }}
           onPointerDown={(e) => {
-            if (evasionReady && noPhase === 'inline') {
+            if (evasionReady && phase1 === 'inline') {
               e.preventDefault()
-              triggerEscape(e.clientX, e.clientY)
+              handlePhase1Chase(e.clientX, e.clientY)
             }
           }}
           style={{
@@ -550,8 +765,8 @@ export function CmdScene({ onAcceptYes }: CmdSceneProps) {
             whiteSpace: 'nowrap',
             userSelect: 'none',
             WebkitUserSelect: 'none',
-            visibility: noPhase === 'inline' ? 'visible' : 'hidden',
-            pointerEvents: noPhase === 'inline' && optionsVisible ? 'auto' : 'none',
+            visibility: phase1 === 'inline' ? 'visible' : 'hidden',
+            pointerEvents: phase1 === 'inline' && optionsVisible ? 'auto' : 'none',
           }}
         >
           {NO_TEXT}
@@ -581,59 +796,66 @@ export function CmdScene({ onAcceptYes }: CmdSceneProps) {
         </button>
       </div>
 
-      {/* Gliding /NO and NICE TRY (evasion stays active until fully vanished) */}
-      {showFloatingNo && noPos && (
+      {/* PHASE 1: Strictly in-screen spring-bouncing /NO & electric-purple NICE TRY */}
+      {showPhase1Floating && phase1Pos && (
         <button
           ref={floatingNoRef}
           type="button"
           onPointerEnter={(e) => {
-            triggerEscape(e.clientX, e.clientY)
+            handlePhase1Chase(e.clientX, e.clientY)
           }}
           onPointerDown={(e) => {
             e.preventDefault()
-            triggerEscape(e.clientX, e.clientY)
+            handlePhase1Chase(e.clientX, e.clientY)
           }}
           style={{
             position: 'fixed',
             left: 0,
             top: 0,
-            transform: `translate3d(${noPos.x}px, ${noPos.y}px, 0)`,
-            transition: [
-              noAnimateMove
-                ? `transform ${ESCAPE_TRANSITION_MS}ms cubic-bezier(0.22, 1, 0.36, 1)`
-                : 'none',
-              noPhase === 'fading_out'
-                ? `opacity ${NICE_TRY_FADE_MS}ms ease-out`
-                : 'opacity 140ms ease-out',
-            ]
-              .filter((v) => v !== 'none')
-              .join(', '),
-            opacity: noOpacity,
-            fontFamily: "'Doto', sans-serif",
-            fontWeight: 700,
-            fontSize: 'clamp(1.7rem, 4.2vw, 3.8rem)',
-            lineHeight: 1,
-            color: '#FFFFFF',
+            transform: `translate3d(${phase1Pos.x}px, ${phase1Pos.y}px, 0)`,
+            transition: phase1Animate
+              ? `transform ${PHASE1_SPRING_MS}ms cubic-bezier(0.34, 1.56, 0.64, 1)`
+              : 'none',
             background: 'transparent',
             border: 'none',
             padding: '0.12em 0.2em',
             whiteSpace: 'nowrap',
             userSelect: 'none',
             WebkitUserSelect: 'none',
-            willChange: 'transform, opacity',
+            willChange: 'transform',
+            pointerEvents: phase1 === 'nice_try_exit' ? 'none' : 'auto',
             zIndex: 10,
           }}
         >
-          {noText}
+          <span
+            className={phase1 === 'nice_try_exit' ? 'nice-try-crt-off' : undefined}
+            style={{
+              display: 'inline-block',
+              fontFamily: "'Doto', sans-serif",
+              fontWeight: 700,
+              fontSize: 'clamp(1.7rem, 4.2vw, 3.8rem)',
+              lineHeight: 1,
+              color: isNiceTryPurple ? '#B026FF' : '#FFFFFF',
+              textShadow: isNiceTryPurple
+                ? '0 0 12px rgba(176, 38, 255, 0.7)'
+                : 'none',
+              transition: 'color 160ms ease, text-shadow 160ms ease',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {phase1Text}
+          </span>
         </button>
       )}
 
-      {/* Side-edge half-clipped peek with rapid escape reflex if chased */}
-      {showPeek && (
+      {/* PHASE 2: 4-edge clipped /NO head-shake loop (starts ONLY after Phase 1 NICE TRY vanishes) */}
+      {showPhase2Edge && edgePlacement && (
         <div
           style={{
             position: 'fixed',
             inset: 0,
+            width: '100vw',
+            height: '100vh',
             overflow: 'hidden',
             pointerEvents: 'none',
             zIndex: 12,
@@ -642,36 +864,28 @@ export function CmdScene({ onAcceptYes }: CmdSceneProps) {
           <div
             style={{
               position: 'fixed',
-              top: '56%',
-              right: peekSide === 'right' ? 0 : undefined,
-              left: peekSide === 'left' ? 0 : undefined,
-              transform: getPeekTransform(),
-              transition: getPeekTransition(),
+              ...getPhase2PositionStyle(),
+              transform: getPhase2Transform(),
+              transition: getPhase2Transition(),
               willChange: 'transform',
-              pointerEvents:
-                noPhase === 'peek_in' || noPhase === 'peek_wiggle' ? 'auto' : 'none',
+              pointerEvents: phase2 === 'edge_peek' ? 'auto' : 'none',
             }}
-            onPointerEnter={triggerPeekFlee}
+            onPointerEnter={handlePhase2Retreat}
             onPointerDown={(e) => {
               e.preventDefault()
-              triggerPeekFlee()
+              handlePhase2Retreat()
             }}
           >
             <span
-              ref={peekTextRef}
-              className={
-                noPhase === 'peek_wiggle'
-                  ? peekSide === 'right'
-                    ? 'no-peek-wiggle-right'
-                    : 'no-peek-wiggle-left'
-                  : undefined
-              }
+              ref={edgeNoRef}
+              className={getPhase2ShakeClass()}
               style={{
                 display: 'inline-block',
                 fontFamily: "'Doto', sans-serif",
                 fontWeight: 700,
                 fontSize: 'clamp(1.7rem, 4.2vw, 3.8rem)',
-                lineHeight: 1,
+                lineHeight: 0.9,
+                padding: 0,
                 color: '#FFFFFF',
                 whiteSpace: 'nowrap',
                 userSelect: 'none',

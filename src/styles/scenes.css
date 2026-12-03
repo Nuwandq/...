@@ -165,54 +165,99 @@
   -webkit-user-select: none;
 }
 
-@keyframes no-peek-tilt-right {
-  0% {
-    transform: rotate(0deg);
-  }
-  18% {
-    transform: rotate(-7deg);
-  }
-  40% {
-    transform: rotate(6deg);
-  }
-  62% {
-    transform: rotate(-6deg);
-  }
-  82% {
-    transform: rotate(4deg);
-  }
+@keyframes no-edge-shake-h-left {
+  0%,
   100% {
     transform: rotate(0deg);
   }
+  20% {
+    transform: rotate(3.4deg);
+  }
+  45% {
+    transform: rotate(-3.4deg);
+  }
+  70% {
+    transform: rotate(2.8deg);
+  }
+  88% {
+    transform: rotate(-2.2deg);
+  }
 }
 
-@keyframes no-peek-tilt-left {
-  0% {
-    transform: rotate(0deg);
-  }
-  18% {
-    transform: rotate(7deg);
-  }
-  40% {
-    transform: rotate(-6deg);
-  }
-  62% {
-    transform: rotate(6deg);
-  }
-  82% {
-    transform: rotate(-4deg);
-  }
+@keyframes no-edge-shake-h-right {
+  0%,
   100% {
     transform: rotate(0deg);
   }
+  20% {
+    transform: rotate(-3.4deg);
+  }
+  45% {
+    transform: rotate(3.4deg);
+  }
+  70% {
+    transform: rotate(-2.8deg);
+  }
+  88% {
+    transform: rotate(2.2deg);
+  }
 }
 
-.no-peek-wiggle-right {
-  transform-origin: right center;
-  animation: no-peek-tilt-right 1100ms ease-in-out both;
+@keyframes no-edge-shake-v {
+  0%,
+  100% {
+    transform: translate3d(0px, 0, 0) rotate(0deg);
+  }
+  20% {
+    transform: translate3d(-6px, 0, 0) rotate(-1.5deg);
+  }
+  45% {
+    transform: translate3d(6px, 0, 0) rotate(1.5deg);
+  }
+  70% {
+    transform: translate3d(-4.5px, 0, 0) rotate(-1.2deg);
+  }
+  88% {
+    transform: translate3d(3px, 0, 0) rotate(0.9deg);
+  }
 }
 
-.no-peek-wiggle-left {
+.no-edge-shake-left {
   transform-origin: left center;
-  animation: no-peek-tilt-left 1100ms ease-in-out both;
+  animation: no-edge-shake-h-left 980ms ease-in-out infinite;
+}
+
+.no-edge-shake-right {
+  transform-origin: right center;
+  animation: no-edge-shake-h-right 980ms ease-in-out infinite;
+}
+
+.no-edge-shake-top {
+  transform-origin: center top;
+  animation: no-edge-shake-v 980ms ease-in-out infinite;
+}
+
+.no-edge-shake-bottom {
+  transform-origin: center bottom;
+  animation: no-edge-shake-v 980ms ease-in-out infinite;
+}
+
+@keyframes nice-try-crt-shutoff {
+  0% {
+    transform: scaleX(1) scaleY(1);
+    opacity: 1;
+  }
+  55% {
+    transform: scaleX(1.16) scaleY(0.05);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scaleX(0.35) scaleY(0);
+    opacity: 0;
+  }
+}
+
+.nice-try-crt-off {
+  transform-origin: center center;
+  animation: nice-try-crt-shutoff 260ms cubic-bezier(0.55, 0, 1, 0.45) forwards;
 }
