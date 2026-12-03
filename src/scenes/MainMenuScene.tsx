@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CapturedRect } from './CmdScene'
+import { AboutScene } from './AboutScene'
+import { ShellProject } from './projects/ShellProject'
 
 interface ProjectItem {
   id: string
@@ -36,10 +38,6 @@ export function MainMenuScene({ initialYesRect }: MainMenuSceneProps) {
 
   const goToMenu = () => {
     setHistory([{ type: 'menu' }])
-  }
-
-  const goToProjects = () => {
-    setHistory([{ type: 'menu' }, { type: 'projects' }])
   }
 
   const goBack = () => {
@@ -87,10 +85,14 @@ export function MainMenuScene({ initialYesRect }: MainMenuSceneProps) {
   }, [])
 
   const isProjectDetail = currentView.type === 'project'
+  const isAboutPage = currentView.type === 'about'
+  const isDimmedPage = isProjectDetail || isAboutPage
+  const isShellProject =
+    currentView.type === 'project' && currentView.project.id === 'shell'
 
   return (
     <>
-      {/* Subtle 50% dim layer active only on project detail pages (above shader, below content) */}
+      {/* 80% dim layer active on project detail pages and ABOUT ME (above shader, below content) */}
       <div
         aria-hidden="true"
         style={{
@@ -101,27 +103,62 @@ export function MainMenuScene({ initialYesRect }: MainMenuSceneProps) {
           backgroundColor: '#000000',
           pointerEvents: 'none',
           zIndex: 6,
-          opacity: isProjectDetail ? 0.5 : 0,
+          opacity: isDimmedPage ? 0.8 : 0,
           transition: 'opacity 400ms ease',
         }}
       />
 
-      <div
-        style={{
-          position: 'relative',
-          zIndex: 10,
-          width: '100vw',
-          height: '100vh',
-          backgroundColor: 'transparent',
-          padding: 'clamp(2.2rem, 5vh, 3.5rem) clamp(2rem, 5vw, 4rem)',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'flex-start',
-          justifyContent: 'flex-start',
-          userSelect: 'none',
-          WebkitUserSelect: 'none',
-        }}
-      >
+      {isShellProject ? (
+        <ShellProject onGoBack={goBack} />
+      ) : isAboutPage ? (
+        <AboutScene onGoBack={goBack} />
+      ) : isProjectDetail ? (
+        <>
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'fixed',
+              top: 0,
+              left: 0,
+              width: '100vw',
+              height: '76px',
+              pointerEvents: 'none',
+              zIndex: 20,
+              background:
+                'linear-gradient(180deg, rgba(0, 0, 0, 0.92) 0%, rgba(0, 0, 0, 0) 100%)',
+            }}
+          />
+          <button
+            type="button"
+            className="back-link"
+            onClick={goBack}
+            style={{
+              position: 'fixed',
+              top: '28px',
+              left: '40px',
+              zIndex: 30,
+            }}
+          >
+            {'< BACK'}
+          </button>
+        </>
+      ) : (
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 10,
+            width: '100vw',
+            height: '100vh',
+            backgroundColor: 'transparent',
+            padding: 'clamp(2.2rem, 5vh, 3.5rem) clamp(2rem, 5vw, 4rem)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-start',
+            justifyContent: 'flex-start',
+            userSelect: 'none',
+            WebkitUserSelect: 'none',
+          }}
+        >
       {/* Top-left persistent > /YES badge (+ < BACK to its right on sub-pages) */}
       <div
         style={{
@@ -246,49 +283,8 @@ export function MainMenuScene({ initialYesRect }: MainMenuSceneProps) {
           </div>
         </section>
       )}
-
-      {/* Project detail page: uninterrupted CMD path (> /YES -> PROJECTS -> indented active project) */}
-      {currentView.type === 'project' && (
-        <nav
-          aria-label="Project directory path"
-          style={{
-            marginTop: '10px',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'flex-start',
-            gap: '4px',
-          }}
-        >
-          <button
-            type="button"
-            className="cmd-path-link"
-            onClick={goToProjects}
-          >
-            PROJECTS
-          </button>
-          <span
-            className="cmd-path-current"
-            style={{ paddingLeft: '3rem' }}
-          >
-            {currentView.project.title}
-          </span>
-        </nav>
+        </div>
       )}
-
-      {/* ABOUT ME page: consistent top-left CMD path (> /YES -> ABOUT ME) */}
-      {currentView.type === 'about' && (
-        <section
-          style={{
-            marginTop: '10px',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'flex-start',
-          }}
-        >
-          <h1 className="cmd-path-current">ABOUT ME</h1>
-        </section>
-      )}
-      </div>
     </>
   )
 }
